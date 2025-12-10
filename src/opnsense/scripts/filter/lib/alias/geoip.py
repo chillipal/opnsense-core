@@ -147,11 +147,6 @@ class GEOIP(BaseContentParser):
         uri = cls._source_url()
         if uri:
             return md5(uri.encode()).hexdigest()
-    @classmethod
-    def _source_hash(cls):
-        uri = cls._source_url()
-        if uri:
-            return md5(uri.encode()).hexdigest()
 
     @classmethod
     def detect_filetype(cls,stream, filename=None):

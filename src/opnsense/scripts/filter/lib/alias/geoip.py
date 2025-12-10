@@ -39,6 +39,8 @@ from email.message import EmailMessage
 from configparser import ConfigParser
 from .base import BaseContentParser
 
+ZIP_MAGIC_BYTES = b"\x1F\x8B"
+GZIP_MAGIC_BYTES = b"\x50\x4B\x03\x04"
 
 class GEOIP(BaseContentParser):
     _updater_conf = '/usr/local/etc/filter_geoip.conf'
@@ -145,7 +147,40 @@ class GEOIP(BaseContentParser):
         uri = cls._source_url()
         if uri:
             return md5(uri.encode()).hexdigest()
+    @classmethod
+    def _source_hash(cls):
+        uri = cls._source_url()
+        if uri:
+            return md5(uri.encode()).hexdigest()
 
+    @classmethod
+    def detect_filetype(cls,stream, filename=None):
+     """
+     Detect file type using magic number and (optionally) filename extension.
+     Returns: "zip", "gzip", or "unknown".
+     """
+     # --- MAGIC NUMBER CHECK ---
+     stream.seek(0)
+     magic = stream.read(4)
+     stream.seek(0)
+     is_gzip_magic = magic.startswith(ZIP_MAGIC_BYTES)
+     is_zip_magic  = magic.startswith(GZIP_MAGIC_BYTES)
+     # If magic indicates type → always trust magic over filename
+     if is_zip_magic:
+         # print("Zip Magic")
+         return "zip"
+     if is_gzip_magic:
+         # print("GZIP magic")
+         return "gzip"
+     # --- EXTENSION CHECK ---
+     if filename:
+         lower = filename.lower()
+         if lower.endswith(".zip"):
+             return "zip"
+         if lower.endswith(".gz"):
+             return "gzip"
+     return "unknown"
+    
     @classmethod
     def _update(cls):
         url = cls._source_url()
@@ -170,16 +205,23 @@ class GEOIP(BaseContentParser):
                     msg = EmailMessage()
                     msg["Content-Disposition"] = r.headers.get("Content-Disposition", '')
                     filename = msg.get_filename()
+                    # --------------------------------------
+                    # If no filename in header, try fallback using URL itself
+                    if not filename:
+                        filename = os.path.basename(url.split("?")[0]) or ""                    
                     tmp_stream.write(r.content)
+                    filetype = cls.detect_filetype(tmp_stream, filename)
                     tmp_stream.seek(0)
-                    if not filename or filename.lower().endswith('.zip'):
-                        syslog.syslog(syslog.LOG_NOTICE, 'found .zip format, process')
+                    if filetype == "zip":
+                        syslog.syslog(syslog.LOG_NOTICE, "ZIP detected, processing...")
                         cls.process_zip(tmp_stream, result)
-                    elif filename.endswith('.gz'):
-                        syslog.syslog(syslog.LOG_NOTICE, 'found .gz format, process')
+                        open(cls._src_hash_file, 'w').write(cls._source_hash())
+                    elif filetype == "gzip":
+                        syslog.syslog(syslog.LOG_NOTICE, "GZIP detected, processing...")
                         cls.process_gzip(tmp_stream, result)
-                    # dump location hash (detect changes in geoIP source selection)
-                    open(cls._src_hash_file, 'w').write(cls._source_hash())
+                        open(cls._src_hash_file, 'w').write(cls._source_hash())
+                    else:
+                        syslog.syslog(syslog.LOG_ERR, f"Unknown file type for filename '{filename}'")
                 else:
                     syslog.syslog(syslog.LOG_ERR,
                                   'geoip update failed : %s [http_code: %s]' % (r.text.replace('\n', ''), r.status_code)
